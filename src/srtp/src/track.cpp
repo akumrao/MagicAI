@@ -367,7 +367,7 @@ void Track::open(Transport *transport) {
                 return false;
             }
             
-            SInfo <<  "no suitable Producer for received RTP packet [ssrc:"  << packet->GetSsrc() <<  ", payloadType: " << packet->GetPayloadType() << "] seq: " << packet->GetSequenceNumber()   << " isKeyFrame: "  <<  packet->IsKeyFrame();
+            SInfo <<  "Send RTP packet [ssrc:"  << packet->GetSsrc() <<  ", payloadType: " << packet->GetPayloadType() << "] seq: " << packet->GetSequenceNumber()   << " isKeyFrame: "  <<  packet->IsKeyFrame();
                 
 
             mDtlsSrtpTransport->SendRtpPacket(packet);

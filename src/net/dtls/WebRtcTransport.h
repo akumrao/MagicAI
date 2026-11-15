@@ -65,8 +65,9 @@ namespace rtc {
     public:
         void HandleRequest(bool server, CertificateFingerprint &dtlsRemoteFingerprint);
         void InitDtls(bool server, std::string announcedIp, addr_record_t &remotemapped, TransportTuple *tuple, CertificateFingerprint dtlsRemoteFingerprint);
-    private:
         bool IsConnected() const;
+    private:
+       
         void MayRunDtlsTransport();
 
         void OnPacketReceived(base::net::TransportTuple* tuple, addr_record_t &remotesrc, const uint8_t * data, size_t len);

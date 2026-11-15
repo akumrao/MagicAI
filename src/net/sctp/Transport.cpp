@@ -484,17 +484,30 @@ namespace rtc
 
 		// Get the associated Producer.
                 
-                SInfo <<  "no suitable Producer for received RTP packet [ssrc:"  << packet->GetSsrc() <<  ", payloadType: " << packet->GetPayloadType() << "] seq: " << packet->GetSequenceNumber()   << " isKeyFrame: "  <<  packet->IsKeyFrame();
-                
-                if(packet->IsKeyFrame() == true)
-                {
+                SInfo <<   "AgentNo " << agentNo << " received RTP packet [ssrc:"  << packet->GetSsrc() <<  ", payloadType: " << packet->GetPayloadType() << "] seq: " << packet->GetSequenceNumber()   << " isKeyFrame: "  <<  packet->IsKeyFrame();
+
+                if (packet->IsKeyFrame() == true) {
                     int x = 1;
                 }
-                
-              //  h246dump.OnRtpPacketReceived( packet->GetData(), packet->GetSize());
-			
-               delete packet;
-                        
+
+
+
+
+                const auto* data = reinterpret_cast<const byte*> (packet->GetData());
+                message_ptr message = make_message(data, data + packet->GetSize());
+
+                // 2. Assign SSRC to message->stream so PeerConnection::dispatchMedia can find the track
+                message->stream = packet->GetSsrc();
+
+                // 3. Forward the message to IceTransport / PeerConnection listener
+                if (iceListener) {
+                    iceListener->OnRtpPacketReceived(id, message);
+                }
+
+                //  h246dump.OnRtpPacketReceived( packet->GetData(), packet->GetSize());
+
+                delete packet;
+        
                 
 //		rtc::Producer* producer = this->rtpListener.GetProducer(packet);
 //

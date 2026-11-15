@@ -45,13 +45,14 @@ public:
         using dtls_state_callback = std::function<void(DtlsTransport::DtlsState state )>;
         using sctp_state_callback = std::function<void(SctpTransport::State state )>;
         using sctp_forward_message_callback = std::function<void(message_ptr message )>;
+        using media_forward_callback = std::function<void(message_ptr message)>;
         
 
                     enum class State { Disconnected, Connecting, Connected, Completed, Failed };
                     using state_callback = std::function<void(State state)>;
                     
                     
-	IceTransport(const Configuration &config, dtls_state_callback dtlsstatecallback, sctp_state_callback sctpstatecallback, sctp_forward_message_callback sctpforwardmessagecallback, candidate_callback candidateCallback,
+	IceTransport(const Configuration &config, dtls_state_callback dtlsstatecallback, sctp_state_callback sctpstatecallback, sctp_forward_message_callback sctpforwardmessagecallback, media_forward_callback mediaForwardCallback, candidate_callback candidateCallback,
 	             state_callback stateChangeCallback,
 	             gathering_state_callback gatheringStateChangeCallback );
 	~IceTransport();
@@ -76,6 +77,8 @@ public:
         void OnSctpTransportMessageReceived(std::string id, SctpTransport* sctpAssociation ,message_ptr message );
         void OnReceiveData(std::string id, byte * data, size_t len){};
         void OnClose(std::string id);
+        
+        void OnRtpPacketReceived(std::string id, message_ptr message);
         
         Description::Role mRole{Description::Role::ActPass};
 
@@ -113,6 +116,8 @@ private:
         dtls_state_callback mDtlsstatecallback;
         sctp_state_callback mSctpstatecallback;
         sctp_forward_message_callback mSctpforwardmessagecallback;
+        
+        media_forward_callback mMediaForwardCallback;
 
 #if USE_libjuice
 	unique_ptr<juice_agent_t, void (*)(juice_agent_t *)> mAgent;

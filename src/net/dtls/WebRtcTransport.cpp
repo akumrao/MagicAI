@@ -855,6 +855,7 @@ namespace rtc {
     void WebRtcTransport::SendRtpPacket(rtc::RtpPacket* packet, rtc::Transport::onSendCallback cb) {
 
         if (!IsConnected()) {
+             SWarn << "DTLS not connected yet";
             if (cb) {
                 (cb) (false);
 
@@ -865,7 +866,7 @@ namespace rtc {
 
         // Ensure there is sending SRTP session.
         if (!this->srtpSendSession) {
-            LDebug("ignoring RTP packet due to non sending SRTP session");
+            SWarn << "ignoring RTP packet due to non sending SRTP session";
 
             if (cb) {
                 (cb) (false);
@@ -877,6 +878,9 @@ namespace rtc {
 
         const uint8_t* data = packet->GetData();
         size_t len = packet->GetSize();
+        
+        
+        SInfo << "AgentNo " << agentNo << " SendRtpPacket len" << len ;
 
         if (!this->srtpSendSession->EncryptRtp(&data, &len)) {
             if (cb) {
@@ -894,6 +898,8 @@ namespace rtc {
     }
 
     void WebRtcTransport::SendRtcpPacket(rtc::RTCP::Packet* packet) {
+        
+        SInfo << "AgentNo " << agentNo << " SendRtcpPacket " ;
 
         if (!IsConnected())
             return;
@@ -903,8 +909,7 @@ namespace rtc {
 
         // Ensure there is sending SRTP session.
         if (!this->srtpSendSession) {
-            LDebug("ignoring RTCP packet due to non sending SRTP session");
-
+            SWarn << "ignoring RTCP packet due to non sending SRTP session";
             return;
         }
 
@@ -918,6 +923,8 @@ namespace rtc {
     }
 
     void WebRtcTransport::SendRtcpCompoundPacket(rtc::RTCP::CompoundPacket* packet) {
+        
+        SInfo << "AgentNo " << agentNo << " SendRtcpCompoundPacket " ;
 
         if (!IsConnected())
             return;
@@ -943,6 +950,8 @@ namespace rtc {
 
     inline void WebRtcTransport::OnRtpDataReceived(
             TransportTuple* tuple, const uint8_t* data, size_t len) {
+        
+        SInfo << "AgentNo " << agentNo << " OnRtpDataReceived len:" << len ;
 
         assertm(this->iceServer, "no iceServer");
         assertm(this->dtlsTransport, "no dtlsTransport");
@@ -973,9 +982,9 @@ namespace rtc {
             rtc::RtpPacket* packet = rtc::RtpPacket::Parse(data, len);
 
             if (!packet) {
-                LWarn("DecryptSrtp() failed due to an invalid RTP packet");
+                SWarn << "AgentNo " << agentNo <<  " ecryptSrtp() failed due to an invalid RTP packet";
             } else {
-                SWarn << "DecryptSrtp() failed ssrc: " << packet->GetSsrc() << " payloadType: " << packet->GetPayloadType() << " seq: " << packet->GetSequenceNumber();
+                SWarn <<  "AgentNo " << agentNo << "D ecryptSrtp() failed ssrc: " << packet->GetSsrc() << " payloadType: " << packet->GetPayloadType() << " seq: " << packet->GetSequenceNumber();
 
                 delete packet;
             }
@@ -990,6 +999,9 @@ namespace rtc {
 
             return;
         }
+        
+      //  SInfo <<  "AgentNo " << agentNo << "D ecryptSrtp()  ssrc: " << packet->GetSsrc() << " payloadType: " << packet->GetPayloadType() << " seq: " << packet->GetSequenceNumber();
+
 
         // Trick for clients performing aggressive ICE regardless we are ICE-Lite.
         this->iceServer->ForceSelectedTuple(tuple);
@@ -1000,6 +1012,8 @@ namespace rtc {
 
     inline void WebRtcTransport::OnRtcpDataReceived(
             TransportTuple* tuple, const uint8_t* data, size_t len) {
+        
+        SInfo << "AgentNo " << agentNo << " OnRtcpDataReceived " ;
 
         assertm(this->iceServer, "no iceServer");
         assertm(this->dtlsTransport, "no dtlsTransport");

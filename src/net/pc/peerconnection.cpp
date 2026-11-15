@@ -106,13 +106,20 @@ void PeerConnection::openTracks() {
   
 
 #if RTC_ENABLE_MEDIA
-//	auto transport = std::atomic_load(&mDtlsTransport);
-//	if (!transport)
-//		return;
 
-       auto transport = std::atomic_load(&mIceTransport);
+        auto transport = std::atomic_load(&mIceTransport);
+       	if (!transport)
+		return;
        
+               
  	WebRtcTransport* webRTCsocketTransport =  transport->agent.socket;
+
+         if (!webRTCsocketTransport || !webRTCsocketTransport->IsConnected() ) {
+             SWarn << "DTLS not connected yet";
+
+            return;
+        }
+        
 	iterateRemoteTracks([&](shared_ptr<Track> track) {
 		if(!track->isOpen()) {
 			if (webRTCsocketTransport) {
@@ -179,21 +186,27 @@ void PeerConnection::triggerTrack(weak_ptr<Track> weakTrack) {
 }
 
 void PeerConnection::triggerPendingTracks() {
-    while (trackCallback) {
-        auto next = mPendingTracks.pop();
-        if (!next)
-            break;
+	if (!trackCallback)
+		return;
+std::vector<shared_ptr<Track>> tracksToTrigger;
+	while (auto next = mPendingTracks.pop()) {
+		tracksToTrigger.push_back(std::move(*next));
+	}
 
-        auto track = std::move(*next);
+	// Push copies back so mPendingTracks keeps the shared_ptr alive (use_count >= 1)
+	for (const auto &track : tracksToTrigger) {
+		mPendingTracks.push(track);
+	}
 
-        try {
-            trackCallback(track); // Pass the shared_ptr directly without re-wrapping
-        } catch (const std::exception &e) {
-            SWarn << "Uncaught exception in track callback: " << e.what();
-        }
-    }
+	// Invoke callbacks safely outside the queue
+	for (auto &track : tracksToTrigger) {
+		try {
+			trackCallback(track);
+		} catch (const std::exception &e) {
+			SWarn << "Uncaught exception in track callback: " << e.what();
+		}
+	}
 }
-
 
 #endif
 
@@ -1280,7 +1293,7 @@ shared_ptr<IceTransport> PeerConnection::initIceTransport() {
 		STrace << "Starting ICE transport";
 
                auto transport = std::make_shared<IceTransport>(
-		    config,  weak_bind(&PeerConnection::processDtlsState, this, _1), weak_bind(&PeerConnection::processSctpState, this, _1), weak_bind(&PeerConnection::forwardMessage, this, _1), weak_bind(&PeerConnection::processLocalCandidate, this, _1),
+		    config,  weak_bind(&PeerConnection::processDtlsState, this, _1), weak_bind(&PeerConnection::processSctpState, this, _1), weak_bind(&PeerConnection::forwardMessage, this, _1),weak_bind(&PeerConnection::forwardMedia, this, _1),  weak_bind(&PeerConnection::processLocalCandidate, this, _1),
 		    [this, weak_this = weak_from_this()](IceTransport::State transportState) {
 			    auto shared_this = weak_this.lock();
 			    if (!shared_this)
@@ -1601,33 +1614,39 @@ void PeerConnection::forwardMessage(message_ptr message) {
 	}
 }
 
+
+
 void PeerConnection::forwardMedia([[maybe_unused]] message_ptr message) {
 #if RTC_ENABLE_MEDIA
 	if (!message)
 		return;
-        
-        // TBD // arvind
 
-//	if (auto handler = getMediaHandler()) {
-//		message_vector messages{std::move(message)};
-//
-//		try {
-//			handler->incomingChain(messages, [this](message_ptr message) {
-//				auto transport = std::atomic_load(&mDtlsTransport);
-//				if (auto srtpTransport = std::dynamic_pointer_cast<DtlsSrtpTransport>(transport))
-//					srtpTransport->send(std::move(message));
-//			});
-//		} catch (const std::exception &e) {
-//			SWarn << "Exception in global incoming media handler: " << e.what();
-//			return;
-//		}
-//
-//		for (auto &m : messages)
-//			dispatchMedia(std::move(m));
-//
-//	} else {
-//		dispatchMedia(std::move(message));
-//	}
+	if (auto handler = getMediaHandler()) {
+		message_vector messages{std::move(message)};
+
+		try {
+			handler->incomingChain(messages, [this](message_ptr message) {
+				// Use mIceTransport instead of mDtlsTransport
+				auto iceTransport = std::atomic_load(&mIceTransport);
+				if (iceTransport && iceTransport->agent.socket) {
+					iceTransport->agent.agent_send(
+						reinterpret_cast<uint8_t*>(message->data()), 
+						message->size(), 
+						0
+					);
+				}
+			});
+		} catch (const std::exception &e) {
+			SWarn << "Exception in global incoming media handler: " << e.what();
+			return;
+		}
+
+		for (auto &m : messages)
+			dispatchMedia(std::move(m));
+
+	} else {
+		dispatchMedia(std::move(message));
+	}
 #endif
 }
 
@@ -1639,52 +1658,53 @@ void PeerConnection::dispatchMedia([[maybe_unused]] message_ptr message) {
 			track->incoming(message);
 		return;
 	}
-// Arvind TBD
-//	if (message->type == Message::Control) {
-//		std::set<uint32_t> ssrcs;
-//		size_t offset = 0;
-//		while (offset + sizeof(RtcpHeader) <= message->size()) {
-//			auto header = reinterpret_cast<RtcpHeader *>(message->data() + offset);
-//			size_t length = header->lengthInBytes();
-//			if (offset + length > message->size()) {
-//				break;
-//			}
-//			switch(header->payloadType()) {
-//			case 200: // SR
-//				if (length >= sizeof(RtcpSr)) {
-//					auto rtcpsr = reinterpret_cast<RtcpSr *>(header);
-//					ssrcs.insert(rtcpsr->senderSSRC());
-//					for (int i = 0; i < rtcpsr->header.reportCount(); ++i)
-//						if (const auto *reportBlock = rtcpsr->getReportBlock(i))
-//							ssrcs.insert(reportBlock->getSSRC());
-//				}
-//				break;
-//			case 201: // RR
-//				if (length >= sizeof(RtcpRr)) {
-//					auto rtcprr = reinterpret_cast<RtcpRr *>(header);
-//					ssrcs.insert(rtcprr->senderSSRC());
-//					for (int i = 0; i < rtcprr->header.reportCount(); ++i)
-//						if (const auto *reportBlock = rtcprr->getReportBlock(i))
-//							ssrcs.insert(reportBlock->getSSRC());
-//				}
-//				break;
-//			default:
-//				break;
-//			}
-//			offset += header->lengthInBytes();
-//		}
-//
-//		if (!ssrcs.empty()) {
-//			for (uint32_t ssrc : ssrcs) {
-//				if (auto it = mTracksBySsrc.find(ssrc); it != mTracksBySsrc.end()) {
-//					if (auto track = it->second.lock())
-//						track->incoming(message);
-//				}
-//			}
-//			return;
-//		}
-//	}
 
+#if 0 
+	if (message->type == Message::Control) {
+		std::set<uint32_t> ssrcs;
+		size_t offset = 0;
+		while (offset + sizeof(RtcpHeader) <= message->size()) {
+			auto header = reinterpret_cast<RtcpHeader *>(message->data() + offset);
+			size_t length = header->lengthInBytes();
+			if (offset + length > message->size()) {
+				break;
+			}
+			switch(header->payloadType()) {
+			case 200: // SR
+				if (length >= sizeof(RtcpSr)) {
+					auto rtcpsr = reinterpret_cast<RtcpSr *>(header);
+					ssrcs.insert(rtcpsr->senderSSRC());
+					for (int i = 0; i < rtcpsr->header.reportCount(); ++i)
+						if (const auto *reportBlock = rtcpsr->getReportBlock(i))
+							ssrcs.insert(reportBlock->getSSRC());
+				}
+				break;
+			case 201: // RR
+				if (length >= sizeof(RtcpRr)) {
+					auto rtcprr = reinterpret_cast<RtcpRr *>(header);
+					ssrcs.insert(rtcprr->senderSSRC());
+					for (int i = 0; i < rtcprr->header.reportCount(); ++i)
+						if (const auto *reportBlock = rtcprr->getReportBlock(i))
+							ssrcs.insert(reportBlock->getSSRC());
+				}
+				break;
+			default:
+				break;
+			}
+			offset += header->lengthInBytes();
+		}
+
+		if (!ssrcs.empty()) {
+			for (uint32_t ssrc : ssrcs) {
+				if (auto it = mTracksBySsrc.find(ssrc); it != mTracksBySsrc.end()) {
+					if (auto track = it->second.lock())
+						track->incoming(message);
+				}
+			}
+			return;
+		}
+	}
+#endif
 	uint32_t ssrc = uint32_t(message->stream);
 	if (auto it = mTracksBySsrc.find(ssrc); it != mTracksBySsrc.end()) {
 		if (auto track = it->second.lock())

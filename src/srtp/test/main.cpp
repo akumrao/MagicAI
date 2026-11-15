@@ -549,28 +549,28 @@ shared_ptr<Client> createPeerConnection_lc2(Configuration &config, string id,
                // checkTracksReady();
                 
                          // RTP test
-                std::vector<std::byte> payload = {std::byte
-                    {0}, std::byte
-                    {1}, std::byte
-                    {2}, std::byte
-                    {3}};
-                std::vector<std::byte> rtpRaw(sizeof (RtpHeader) + payload.size());
-                auto *rtp = reinterpret_cast<RtpHeader *> (rtpRaw.data());
-                rtp->preparePacket();
-                rtp->setPayloadType(96);
-                rtp->setSeqNumber(1);
-                rtp->setTimestamp(3000);
-                rtp->setSsrc(2468);
-                std::memcpy(rtpRaw.data() + sizeof (RtpHeader), payload.data(), payload.size());
-
-                if (!t->send(rtpRaw.data(), rtpRaw.size())) {
-                    throw runtime_error("Couldn't send RTP packet");
-                }
-
-
-                if (!t->send(rtpRaw.data(), rtpRaw.size())) {
-                    throw runtime_error("Couldn't send RTP packet");
-                }
+//                std::vector<std::byte> payload = {std::byte
+//                    {0}, std::byte
+//                    {1}, std::byte
+//                    {2}, std::byte
+//                    {3}};
+//                std::vector<std::byte> rtpRaw(sizeof (RtpHeader) + payload.size());
+//                auto *rtp = reinterpret_cast<RtpHeader *> (rtpRaw.data());
+//                rtp->preparePacket();
+//                rtp->setPayloadType(96);
+//                rtp->setSeqNumber(1);
+//                rtp->setTimestamp(3000);
+//                rtp->setSsrc(2468);
+//                std::memcpy(rtpRaw.data() + sizeof (RtpHeader), payload.data(), payload.size());
+//
+//                if (!t->send(rtpRaw.data(), rtpRaw.size())) {
+//                    throw runtime_error("Couldn't send RTP packet");
+//                }
+//
+//
+//                if (!t->send(rtpRaw.data(), rtpRaw.size())) {
+//                    throw runtime_error("Couldn't send RTP packet");
+//                }
 
                 
                 
@@ -590,7 +590,8 @@ shared_ptr<Client> createPeerConnection_lc2(Configuration &config, string id,
             t->onMessage([&, t](rtc::binary message) {
                // if (rtpCallback) {
                 //    rtpCallback(std::move(message));
-                    
+                SInfo << "PC2" << " onMessage";
+
                 std::vector<std::byte> sentRtpRaw;
                 std::vector<std::byte> payload = {std::byte{0}, std::byte{1}, std::byte{2}, std::byte{3}};
 		sentRtpRaw.resize(sizeof(RtpHeader) + payload.size());
@@ -639,7 +640,7 @@ shared_ptr<Client> createPeerConnection_lc2(Configuration &config, string id,
                     
             
                 
-                SInfo << "On RTP Message";
+               
             }, nullptr);
         });
         

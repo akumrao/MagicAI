@@ -40,12 +40,12 @@ void IceTransport::Cleanup() {
 }
 
 
-IceTransport::IceTransport(const Configuration &config, dtls_state_callback dtlsstatecallback, sctp_state_callback sctpstatecallback,sctp_forward_message_callback sctpforwardmessagecallback, candidate_callback candidateCallback,
+IceTransport::IceTransport(const Configuration &config, dtls_state_callback dtlsstatecallback, sctp_state_callback sctpstatecallback,sctp_forward_message_callback sctpforwardmessagecallback, media_forward_callback mediaForwardCallback, candidate_callback candidateCallback,
                            state_callback stateChangeCallback,
                            gathering_state_callback gatheringStateChangeCallback )
     :
 //Transport(nullptr, std::move(stateChangeCallback)), mRole(Description::Role::ActPass),
-      mMid("0"), mDtlsstatecallback(std::move(dtlsstatecallback)),mSctpstatecallback(std::move(sctpstatecallback)), mSctpforwardmessagecallback(std::move(sctpforwardmessagecallback)),  mGatheringState(GatheringState::New),
+      mMid("0"), mDtlsstatecallback(std::move(dtlsstatecallback)),mSctpstatecallback(std::move(sctpstatecallback)), mSctpforwardmessagecallback(std::move(sctpforwardmessagecallback)), mMediaForwardCallback(std::move(mediaForwardCallback)),  mGatheringState(GatheringState::New),
       mCandidateCallback(std::move(candidateCallback)),
       mStateChangeCallback(std::move(stateChangeCallback)),
       mGatheringStateChangeCallback(std::move(gatheringStateChangeCallback)),
@@ -357,6 +357,13 @@ void IceTransport::OnClose(std::string id)
      mSctpforwardmessagecallback(message);
  }
 
+ 
+ 
+ void IceTransport::OnRtpPacketReceived(std::string id, message_ptr message) {
+    if (mMediaForwardCallback) {
+        mMediaForwardCallback(message);
+    }
+}
 //void IceTransport::startSctp() {
 //   
 ////    agent.socket.connet();
