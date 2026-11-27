@@ -2,16 +2,14 @@
     "certFile": "./certificate.crt",
     "keyFile": "./private_key.pem",
     "logLevel": "info",
-    "passwd": "BsX4g0brln0+kXB/SxXSfI",
-    "remoteip": [
-        "192.168.0.19"
-    ],
-    "user": "4Pfs",
     "serverdtsRole": true,
     "enableTcp": false,
     "enableUdp": true,
     "publicIP": true,
     "noPivateIP": false,
-    "websoc_host": "127.0.0.1",
+    "relayOnly":false,
+    "staticPort": 0,
+    "websoc_host": "dabwulkpyquthvearbfw.supabase.co",
+    "turn": "turn:testuser:testpassword@192.168.0.20:3478?transport=udp",
     "websoc_port": 443
 }
