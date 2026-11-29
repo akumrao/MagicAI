@@ -8,7 +8,11 @@
 #include "net/netInterface.h"
 #include "net/TcpConnection.h"
 #include "net/TcpServer.h"
+
+#if SRTP
 #include "RTC/SrtpSession.h"
+#endif
+
 #include "Transport.h"
 #include "TransportTuple.h"
 #include "net/UdpSocket.h"

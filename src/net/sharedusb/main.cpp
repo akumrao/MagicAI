@@ -1303,9 +1303,9 @@ shared_ptr<Client> createPeerConnection(Configuration &config, string id, bool i
             // remove disconnected client
             //MainThread.dispatch([id]() 
             {
-                clients.erase(id);
 
-                        int x = 1; //arvind
+
+                        // int x = 1; //arvind
             }
             //);
         }

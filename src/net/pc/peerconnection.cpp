@@ -13,6 +13,7 @@
 
 //#include "rtp/rtcpheader.hpp"  // or whatever path contains your RTCP structures
 
+#include "rtp.hpp"
 
 #if RTC_MEDIA
 //#include "impl/dtlssrtptransport.hpp"
@@ -1659,14 +1660,15 @@ void PeerConnection::dispatchMedia([[maybe_unused]] message_ptr message) {
 		return;
 	}
 
-#if 0 
-	if (message->type == Message::Control) {
+#if 1 
+if (message->type == Message::Control) {
 		std::set<uint32_t> ssrcs;
 		size_t offset = 0;
 		while (offset + sizeof(RtcpHeader) <= message->size()) {
 			auto header = reinterpret_cast<RtcpHeader *>(message->data() + offset);
 			size_t length = header->lengthInBytes();
 			if (offset + length > message->size()) {
+				//COUNTER_MEDIA_TRUNCATED++;
 				break;
 			}
 			switch(header->payloadType()) {
@@ -1679,6 +1681,7 @@ void PeerConnection::dispatchMedia([[maybe_unused]] message_ptr message) {
 							ssrcs.insert(reportBlock->getSSRC());
 				}
 				break;
+
 			case 201: // RR
 				if (length >= sizeof(RtcpRr)) {
 					auto rtcprr = reinterpret_cast<RtcpRr *>(header);
@@ -1688,7 +1691,67 @@ void PeerConnection::dispatchMedia([[maybe_unused]] message_ptr message) {
 							ssrcs.insert(reportBlock->getSSRC());
 				}
 				break;
+
+			case 202: // SDES
+				if (length >= sizeof(RtcpSdes)) {
+					auto sdes = reinterpret_cast<RtcpSdes *>(header);
+					if (!sdes->isValid()) {
+						SWarn << "RTCP SDES packet is invalid";
+						continue;
+					}
+					for (unsigned int i = 0; i < sdes->chunksCount(); i++) {
+						auto chunk = sdes->getChunk(i);
+						ssrcs.insert(chunk->ssrc());
+					}
+				}
+				break;
+
+
+			case 205: // FB
+			case 206:
+				if (length >= sizeof(RtcpFbHeader)) {
+					auto rtcpfb = reinterpret_cast<RtcpFbHeader *>(header);
+					ssrcs.insert(rtcpfb->packetSenderSSRC());
+					ssrcs.insert(rtcpfb->mediaSourceSSRC());
+					if (header->payloadType() == 206 && header->reportCount() == 15 &&
+						length >= sizeof(RtcpRemb)) {
+						auto remb = reinterpret_cast<RtcpRemb *>(header);
+						if (std::memcmp(remb->_id, "REMB", 4) == 0) {
+                                                    unsigned int count = remb->getNumSSRC();
+                                                    if (offsetof(RtcpRemb, _ssrc) + count * sizeof (SSRC) <= length) {
+                                                        for (unsigned int i = 0; i < count; ++i)
+                                                            ssrcs.insert(ntohl(remb->_ssrc[i]));
+                                                    }
+                                               }
+
+					} else if (header->payloadType() == 206 && rtcpfb->header.reportCount() == 4 &&
+						length >= sizeof(RtcpFir)) {
+						// RFC 5104 FIR (PT=206, FMT=4): have variable number FCIs which is determined by
+						// overall rtcpfb length
+						auto fir = reinterpret_cast<const RtcpFir *>(header);
+                                                unsigned int fciCount = (header->length() >= 2) ? (header->length() - 2) / 2 : 0;
+                                                for (unsigned int i = 0; i < fciCount; i++) {
+                                                        ssrcs.insert(ntohl(fir->parts[i].ssrc));
+                                                }
+					}
+				}
+				break;
+
+			case 204: // APP
+				if (length >= 12) {
+                                        auto ssrcPtr = reinterpret_cast<const uint32_t *>(
+                                                reinterpret_cast<const uint8_t *>(header) + sizeof(RtcpHeader));
+                                        ssrcs.insert(ntohl(*ssrcPtr));
+                                }
+				break;
+
 			default:
+				// PT=203 == Goodbye
+				// PT=207 == Extended Report
+				if (header->payloadType() != 203 &&
+				    header->payloadType() != 207) {
+					//COUNTER_UNKNOWN_PACKET_TYPE++;
+				}
 				break;
 			}
 			offset += header->lengthInBytes();

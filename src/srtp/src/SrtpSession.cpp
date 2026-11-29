@@ -187,7 +187,7 @@ namespace rtc
 
 		if (DepLibSRTP::IsError(err))
 		{
-			MS_DEBUG_TAG(srtp, "srtp_unprotect() failed: %s", DepLibSRTP::GetErrorString(err));
+			SError << "srtp_unprotect() failed: " <<  DepLibSRTP::GetErrorString(err);
 
 			return false;
 		}

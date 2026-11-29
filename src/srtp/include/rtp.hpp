@@ -7,6 +7,9 @@
 
 #include <vector>
 
+#include "rtc.h"
+
+
 namespace rtc {
 
 typedef uint32_t SSRC;

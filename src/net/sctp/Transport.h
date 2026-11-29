@@ -9,6 +9,7 @@
 #include "DataConsumer.h"
 #include "DataProducer.h"
 
+#if SRTP
 #include "RTC/Consumer.h"
 #include "RTC/DataConsumer.h"
 #include "RTC/DataProducer.h"
@@ -25,6 +26,9 @@
 #ifdef ENABLE_RTC_SENDER_BANDWIDTH_ESTIMATOR
 #include "RTC/SenderBandwidthEstimator.h"
 #endif
+
+#endif
+
 //#include "RTC/TransportCongestionControlClient.h"
 //#include "RTC/TransportCongestionControlServer.h"
 #include "base/Timer.h"
@@ -45,7 +49,7 @@
 #endif
 
 
-#define SRTP 1
+//#define SRTP 1
 
 using namespace base;
 
@@ -363,7 +367,8 @@ private:
                 rtc::SctpTransport* sctptransport{ nullptr };
 
 	private:
-            
+   
+#if SRTP         
             
             
 		// Passed by argument.
@@ -375,6 +380,8 @@ private:
 		std::unordered_map<uint32_t, rtc::Consumer*> mapSsrcConsumer;
 		std::unordered_map<uint32_t, rtc::Consumer*> mapRtxSsrcConsumer;
 //		rtc::SctpAssociation* sctpAssociation{ nullptr };
+
+#endif
 		Timer* rtcpTimer{ nullptr };
 //		rtc::TransportCongestionControlClient* tccClient{ nullptr };
 //		rtc::TransportCongestionControlServer* tccServer{ nullptr };
