@@ -51,6 +51,7 @@ async function initiateViewerConnection() {
   pc.onicecandidate = (event) => {
     if (event.candidate) {
       console.log(`[Viewer ICE] Local Candidate Generated:`, event.candidate);
+      console.log(`[ICE Candidate] Local candidate string: ${event.candidate.candidate} | sdpMid: ${event.candidate.sdpMid} | sdpMLineIndex: ${event.candidate.sdpMLineIndex}`);
       channel.send({
         type: 'broadcast',
         event: 'signal-to-host',
@@ -62,6 +63,8 @@ async function initiateViewerConnection() {
           }
         }
       });
+    } else {
+      console.log(`[ICE Candidate] End of local ICE candidates.`);
     }
   };
 
@@ -160,7 +163,9 @@ async function initiateViewerConnection() {
 
   console.log(`[Viewer PeerConnection] Creating local SDP Offer payload...`);
   const offer = await pc.createOffer({ offerToReceiveAudio: false, offerToReceiveVideo: false });
+  console.log(`[SDP Offer] Created (${offer.type}):\n${offer.sdp}`);
   await pc.setLocalDescription(offer);
+  console.log(`[SDP Local Description Set]:`, pc.localDescription);
 
   console.log("Signaling: Channel sync confirmed. Routing SDP Offer payload to Host...");
   channel.send({
@@ -202,7 +207,7 @@ async function processRemoteIceQueue() {
     const candidatePayload = remoteIceQueue.shift();
     try {
       await pc.addIceCandidate(candidatePayload);
-      console.log("[Viewer ICE Success] Queued Remote Candidate successfully applied.");
+      console.log("[Viewer ICE Success] Queued Remote Candidate successfully applied:", candidatePayload);
     } catch (e) {
       console.error("[Viewer ICE Error] Failed to process queued candidate:", e);
     }
@@ -262,8 +267,10 @@ function initViewer() {
 
       if (signal.type === 'answer') {
         console.log(`[Viewer PeerConnection] Clean Answer received from Server.`);
+        console.log(`[SDP Answer] Remote SDP (${signal.type}):\n${signal.sdp}`);
         try {
           await pc.setRemoteDescription(new RTCSessionDescription(signal));
+          console.log(`[SDP Remote Description Set]:`, pc.remoteDescription);
           remoteDescriptionSet = true;
           await processRemoteIceQueue();
         } catch (err) {
@@ -272,6 +279,7 @@ function initViewer() {
       } 
       else if (signal.type === 'candidate' && signal.candidate) {
         console.log(`[Viewer PeerConnection] Clean ICE Candidate received:`, signal.candidate);
+        console.log(`[ICE Candidate] Remote candidate string: ${signal.candidate.candidate} | sdpMid: ${signal.candidate.sdpMid} | sdpMLineIndex: ${signal.candidate.sdpMLineIndex}`);
 
         const candidateInstance = new RTCIceCandidate({
           candidate: signal.candidate.candidate,
@@ -280,10 +288,12 @@ function initViewer() {
         });
 
         if (!remoteDescriptionSet) {
+          console.log(`[ICE Candidate] Queuing remote candidate until remote SDP is set.`);
           remoteIceQueue.push(candidateInstance);
         } else {
           try {
             await pc.addIceCandidate(candidateInstance);
+            console.log(`[ICE Candidate] Remote candidate added immediately:`, candidateInstance);
           } catch (e) {
             console.error("Error applying remote ice candidate:", e);
           }
@@ -422,6 +432,3 @@ function sendResizeSignal(cols, rows) {
   const jsonPayload = JSON.stringify({ cols: cols, rows: rows });
   sendControlCommand(CMD_CLIENT.RESIZE_TERMINAL, jsonPayload);
 }
-
-
-
