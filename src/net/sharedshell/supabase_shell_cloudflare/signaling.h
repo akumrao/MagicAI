@@ -1,21 +1,17 @@
 #ifndef SIGNALING_H
 #define SIGNALING_H
 
-#ifndef SPDLOG_ACTIVE_LEVEL
-#define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
-#include <atomic>
-#include <cstdio>
+#include <string>
 #include <fstream>
+#include <cstdio>
 #include <functional>
 #include <memory>
+#include <thread>
+#include <atomic>
 #include <mutex>
 #include <queue>
-#include <string>
-#include <thread>
 #include <uv.h>
-//#include <spdlog/spdlog.h>
+
 
 class SignalingClient {
 public:
@@ -69,19 +65,8 @@ private:
     void EnqueueCallback(std::function<void()> fn);
     void DrainCallbacks();
 
-    struct HttpResult {
-        int status = -1;
-        std::string reason;
-        std::string body;
-    };
-
-    HttpResult PerformRequest(const std::string& method,
-                              const std::string& path_and_query,
-                              const std::string& body = "",
-                              const std::string& content_type = "application/json");
-
     std::string active_log_level_ = "info";
-    std::string api_endpoint_ = "https://webrtc-signaling.webrtc-signaling-arvind.workers.dev/prod";
+    std::string api_endpoint_ = "https://your-api-id.execute-api.us-east-1.amazonaws.com/prod";
 
     PeerLeftCallback peer_left_callback_ = nullptr;
     SdpReceivedCallback sdp_received_callback_ = nullptr;

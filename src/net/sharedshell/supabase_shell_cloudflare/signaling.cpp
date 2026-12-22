@@ -1,28 +1,120 @@
 #include "signaling.h"
-#include "base/logger.h"
-#include "net/netInterface.h"
-#include "http/HttpsClient.h"
-
+#define CPPHTTPLIB_OPENSSL_SUPPORT
+#include "httplib.h"
+#include <iostream>
+#include <fstream>
+#include <sstream>
 #include <algorithm>
 #include <chrono>
-#include <condition_variable>
 #include <cstdlib>
 #include <ctime>
-#include <fstream>
-#include <iostream>
-#include <json/json.hpp>
 #include <regex>
-#include <sstream>
+#include <json/json.hpp>
+
+#include "base/logger.h"
 
 using namespace base;
-
 using json = nlohmann::json;
-using base::net::HttpBase;
-using base::net::HttpsClient;
-using base::net::Response;
-using base::net::StatusCode;
 
 std::unique_ptr<SignalingClient> signaling_client = nullptr;
+
+namespace {
+
+constexpr size_t kMaxLoggedBodyChars = 2048;
+
+std::string TruncateForLog(const std::string& s, size_t max_len = kMaxLoggedBodyChars) {
+    if (s.size() <= max_len) return s;
+    return s.substr(0, max_len) + "...<truncated " + std::to_string(s.size() - max_len) + " bytes>";
+}
+
+std::string FormatHeaders(const httplib::Headers& headers) {
+    if (headers.empty()) return "{}";
+    std::ostringstream oss;
+    oss << "{";
+    bool first = true;
+    for (const auto& kv : headers) {
+        if (!first) oss << ", ";
+        first = false;
+        oss << kv.first << "=" << kv.second;
+    }
+    oss << "}";
+    return oss.str();
+}
+
+template <typename Fn>
+httplib::Result ExecuteHttpWithVerboseLog(const char* method,
+                                          const char* tag,
+                                          const std::string& endpoint,
+                                          const std::string& path,
+                                          const std::string* req_body,
+                                          const std::string* content_type,
+                                          Fn&& fn,
+                                          bool quiet_on_200_empty = false) {
+    const auto start = std::chrono::steady_clock::now();
+
+    SInfo << "[HTTP " << tag << "] >>> " << method << " " << endpoint << path
+          << (content_type ? (" content-type=" + *content_type) : "")
+          << (req_body ? (" req_bytes=" + std::to_string(req_body->size())) : "");
+    if (req_body && !req_body->empty()) {
+        SInfo << "[HTTP " << tag << "] >>> body: " << TruncateForLog(*req_body);
+    }
+
+    auto res = fn();
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+
+    if (res) {
+        const bool is_empty_200 = quiet_on_200_empty && res->status == 200 && res->body.empty();
+        if (!is_empty_200) {
+            SInfo << "[HTTP " << tag << "] <<< status=" << res->status
+                  << " elapsed=" << elapsed_ms << "ms"
+                  << " resp_bytes=" << res->body.size()
+                  << " headers=" << FormatHeaders(res->headers);
+            if (!res->body.empty()) {
+                SInfo << "[HTTP " << tag << "] <<< body: " << TruncateForLog(res->body);
+            }
+        }
+    } else {
+        SError << "[HTTP " << tag << "] <<< FAILED elapsed=" << elapsed_ms << "ms"
+               << " err=" << httplib::to_string(res.error())
+               << " (" << static_cast<int>(res.error()) << ")";
+    }
+    return res;
+}
+
+httplib::Result HttpPostWithLog(httplib::Client& cli, const std::string& endpoint,
+                                const std::string& path, const std::string& body,
+                                const std::string& content_type, const char* tag = "POST") {
+    return ExecuteHttpWithVerboseLog("POST", tag, endpoint, path, &body, &content_type, [&]() {
+        return cli.Post(path.c_str(), body, content_type.c_str());
+    });
+}
+
+httplib::Result HttpDeleteWithLog(httplib::Client& cli, const std::string& endpoint,
+                                  const std::string& path, const std::string& body,
+                                  const std::string& content_type, const char* tag = "DELETE") {
+    return ExecuteHttpWithVerboseLog("DELETE", tag, endpoint, path, &body, &content_type, [&]() {
+        return cli.Delete(path.c_str(), body, content_type.c_str());
+    });
+}
+
+httplib::Result HttpGetWithLog(httplib::Client& cli, const std::string& endpoint,
+                               const std::string& path, const char* tag = "GET",
+                               bool quiet_on_200_empty = false) {
+    return ExecuteHttpWithVerboseLog("GET", tag, endpoint, path, nullptr, nullptr, [&]() {
+        return cli.Get(path.c_str());
+    }, quiet_on_200_empty);
+}
+
+httplib::Result HttpPutWithLog(httplib::Client& cli, const std::string& endpoint,
+                               const std::string& path, const std::string& body,
+                               const std::string& content_type, const char* tag = "PUT") {
+    return ExecuteHttpWithVerboseLog("PUT", tag, endpoint, path, &body, &content_type, [&]() {
+        return cli.Put(path.c_str(), body, content_type.c_str());
+    });
+}
+
+} // namespace
 
 void SendTargetedMessage(const std::string& token_id, const std::string& my_client_id,
                           const std::string& target_client_id, const std::string& text_payload) {
@@ -31,112 +123,43 @@ void SendTargetedMessage(const std::string& token_id, const std::string& my_clie
     }
 }
 
-namespace {
-
-struct ParsedEndpoint {
-    std::string scheme = "https";
-    std::string host;
-    int port = 443;
-    std::string path_prefix;
-};
-
-ParsedEndpoint ParseEndpoint(const std::string& endpoint) {
-    ParsedEndpoint out;
-    std::regex rx("(https?)://([^/:]+)(?::([0-9]+))?(/.*)?");
+static void ParseEndpoint(const std::string& endpoint, bool& out_is_ssl, std::string& out_host, std::string& out_path_prefix) {
+    std::regex rx("(https?)://([^/]+)(/.*)?");
     std::smatch match;
     if (std::regex_match(endpoint, match, rx)) {
-        out.scheme = match[1].str();
-        out.host = match[2].str();
-        if (match[3].matched) {
-            out.port = std::stoi(match[3].str());
-        } else {
-            out.port = (out.scheme == "https") ? 443 : 80;
-        }
-        out.path_prefix = match[4].matched ? match[4].str() : "";
-        if (!out.path_prefix.empty() && out.path_prefix.back() == '/') {
-            out.path_prefix.pop_back();
+        out_is_ssl = (match[1].str() == "https");
+        out_host = match[2].str();
+        out_path_prefix = match[3].matched ? match[3].str() : "";
+        if (!out_path_prefix.empty() && out_path_prefix.back() == '/') {
+            out_path_prefix.pop_back();
         }
     } else {
-        out.host = endpoint;
+        out_is_ssl = false;
+        out_host = endpoint;
+        out_path_prefix = "";
     }
-    return out;
 }
 
-std::string BuildUrl(const ParsedEndpoint& ep, const std::string& path_and_query) {
-    std::ostringstream oss;
-    oss << ep.scheme << "://" << ep.host << ":" << ep.port;
-    if (!path_and_query.empty() && path_and_query.front() != '/') {
-        oss << '/';
-    }
-    oss << path_and_query;
-    return oss.str();
-}
+static std::unique_ptr<httplib::Client> CreateHttpClient(const std::string& endpoint, std::string& out_path_prefix) {
+    bool is_ssl = false;
+    std::string host = "";
+    ParseEndpoint(endpoint, is_ssl, host, out_path_prefix);
 
-} // namespace
+    SInfo << "[HTTP Client] endpoint=" << endpoint << " ssl=" << is_ssl
+          << " host=" << host << " prefix=" << out_path_prefix;
 
-SignalingClient::HttpResult SignalingClient::PerformRequest(const std::string& method,
-                                                            const std::string& path_and_query,
-                                                            const std::string& body,
-                                                            const std::string& content_type) {
-    
-    SInfo << "PerformRequest method: " << method << ", path: " << path_and_query;
-    
-    ParsedEndpoint ep = ParseEndpoint(api_endpoint_);
-    std::string full_path = ep.path_prefix + path_and_query;
-    std::string url = BuildUrl(ep, full_path);
-
-    struct SyncState {
-        std::mutex mtx;
-        std::condition_variable cv;
-        bool done = false;
-        HttpResult res;
-    };
-
-    auto state = std::make_shared<SyncState>();
-
-    auto* conn = new HttpsClient(url);
-    conn->_request.setMethod(method);
-    conn->_request.setKeepAlive(false);
-    conn->_request.add("Accept", "application/json");
-    conn->_request.add("User-Agent", "webrtc-signaling-client");
-
-    if (!body.empty()) {
-        conn->_request.setContentLength(body.size());
-        conn->_request.setContentType(content_type);
-    }
-
-    conn->fnComplete = [state](const Response& response) {
-        std::lock_guard<std::mutex> lk(state->mtx);
-        state->res.status = static_cast<int>(response.getStatus());
-        state->res.reason = response.getReason();
-    };
-
-    conn->fnPayload = [state](HttpBase*, const char* data, size_t sz) {
-        std::lock_guard<std::mutex> lk(state->mtx);
-        state->res.body.append(data, sz);
-    };
-
-    conn->fnClose = [state, conn](HttpBase*, std::string) {
-        {
-            std::lock_guard<std::mutex> lk(state->mtx);
-            state->done = true;
-        }
-        state->cv.notify_one();
-        // Defer deletion if your event loop requires async teardown
-        (void)conn;
-    };
-
-    if (!body.empty()) {
-        conn->send(body.c_str(), body.size(), false);
+    if (is_ssl) {
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
+        auto cli = std::make_unique<httplib::Client>("https://" + host);
+        cli->enable_server_certificate_verification(false);
+        return cli;
+#else
+        SError << "HTTPS endpoint requested but CPPHTTPLIB_OPENSSL_SUPPORT is not defined!";
+        return std::make_unique<httplib::Client>("http://" + host);
+#endif
     } else {
-        conn->send();
+        return std::make_unique<httplib::Client>("http://" + host);
     }
-
-    std::unique_lock<std::mutex> lk(state->mtx);
-    state->cv.wait_for(lk, std::chrono::seconds(10), [state]() { return state->done; });
-
-    HttpResult out = state->res;
-    return out;
 }
 
 SignalingClient::SignalingClient() = default;
@@ -154,6 +177,7 @@ void SignalingClient::AttachUvLoop(uv_loop_t* loop) {
     if (uv_async_init(loop, &uv_async_, &SignalingClient::OnUvAsync) == 0) {
         uv_loop_ = loop;
         uv_async_initialized_ = true;
+        SInfo << "Attached uv_async_t to loop";
     } else {
         SError << "Failed to initialize uv_async_t on loop";
     }
@@ -169,6 +193,7 @@ void SignalingClient::DetachUvLoop() {
         uv_close(handle, nullptr);
     }
     uv_loop_ = nullptr;
+    SInfo << "Detached uv_async_t from loop";
 }
 
 void SignalingClient::OnUvAsync(uv_async_t* handle) {
@@ -213,19 +238,17 @@ void SignalingClient::DispatchCallbacks() {
 void SignalingClient::SetupLogging(const std::string& level_str) {
     std::string level = level_str;
     std::transform(level.begin(), level.end(), level.begin(), ::tolower);
-    if (level != "debug" && level != "trace" && level != "info") {
-        level = "info";
-    }
     active_log_level_ = level;
-    SDebug << "Signaling log level set to " << active_log_level_;
+    SInfo << "SetupLogging requested level=" << active_log_level_;
 }
 
 bool SignalingClient::InitializeFramework() {
-    SInfo << "[Signaling] Initializing HttpsClient signaling client targeting: " << api_endpoint_;
+    SInfo << "[AWS Amplify Signaling] Initializing HTTP signaling client targeting: " << api_endpoint_;
     return true;
 }
 
 void SignalingClient::ShutdownFramework() {
+    SInfo << "ShutdownFramework begin";
     StopHeartbeat();
     StopListening();
     DetachUvLoop();
@@ -234,6 +257,7 @@ void SignalingClient::ShutdownFramework() {
     while (!callback_queue_.empty()) {
         callback_queue_.pop();
     }
+    SInfo << "ShutdownFramework complete";
 }
 
 std::string SignalingClient::GenerateRandomRoomId(size_t length) {
@@ -253,8 +277,12 @@ bool SignalingClient::SaveConfigToDisk(const std::string& token_id, bool remote_
     j["LOG_LEVEL"] = log_level;
 
     std::ofstream configFile(filename);
-    if (!configFile.is_open()) return false;
+    if (!configFile.is_open()) {
+        SError << "Failed to open config file for writing: " << filename;
+        return false;
+    }
     configFile << j.dump(4);
+    SInfo << "Saved config to " << filename;
     return true;
 }
 
@@ -264,7 +292,10 @@ void SignalingClient::LoadConfigFromDisk(std::string& out_room_id, bool& out_rem
     out_log_level = "info";
 
     std::ifstream configFile(filename);
-    if (!configFile.is_open()) return;
+    if (!configFile.is_open()) {
+        SInfo << "Config file not found, using defaults: " << filename;
+        return;
+    }
 
     try {
         nlohmann::json j;
@@ -284,25 +315,31 @@ void SignalingClient::LoadConfigFromDisk(std::string& out_room_id, bool& out_rem
         if (j.contains("LOG_LEVEL") && j["LOG_LEVEL"].is_string()) {
             out_log_level = j["LOG_LEVEL"].get<std::string>();
         }
+        SInfo << "Loaded config from " << filename << " remote_usb=" << out_remote_usb << " log_level=" << out_log_level;
     } catch (const std::exception& e) {
         SError << "Failed to parse config JSON from " << filename << ": " << e.what();
     }
 }
 
 void SignalingClient::PurgeOldMessages(const std::string& token_id) {
+    std::string path_prefix;
+    auto cli = CreateHttpClient(api_endpoint_, path_prefix);
+
     nlohmann::json req_json;
     req_json["room_id"] = token_id;
     const std::string payload = req_json.dump();
+    const std::string path = path_prefix + "/purgeStale";
 
-    auto res = PerformRequest("DELETE", "/purgeStale", payload);
-    if (res.status != 200) {
-        res = PerformRequest("POST", "/purgeStale", payload);
+    auto res = HttpDeleteWithLog(*cli, api_endpoint_, path, payload, "application/json", "DELETE purgeStale");
+    if (!res || res->status != 200) {
+        SInfo << "[HTTP POST fallback] Retrying purgeStale via POST for room=" << token_id;
+        res = HttpPostWithLog(*cli, api_endpoint_, path, payload, "application/json", "POST purgeStale");
     }
 
-    if (res.status == 200) {
-        SInfo << "PurgeOldMessages response: " << res.body;
+    if (res && res->status == 200) {
+        SInfo << "PurgeOldMessages succeeded";
     } else {
-        SError << "PurgeOldMessages failed (status: " << res.status << ")";
+        SError << "PurgeOldMessages failed (status: " << (res ? res->status : -1) << ")";
     }
 }
 
@@ -322,14 +359,20 @@ void SignalingClient::StopHeartbeat() {
 
 void SignalingClient::StartHeartbeat(const std::string& token_id, const std::string& my_client_id) {
     StopHeartbeat();
-    SInfo << "Start Heartbeat";
+    SInfo << "Start Heartbeat room=" << token_id << " client=" << my_client_id;
     std::lock_guard<std::mutex> lock(heartbeat_mutex_);
     heartbeat_active_ = true;
     heartbeat_thread_ = std::make_unique<std::thread>([token_id, my_client_id, this]() {
+        std::string path_prefix;
+        auto cli = CreateHttpClient(api_endpoint_, path_prefix);
+        cli->set_connection_timeout(5);
+        cli->set_read_timeout(5);
+
         nlohmann::json req_json;
         req_json["room_id"] = token_id;
         req_json["client_id"] = my_client_id;
         const std::string payload = req_json.dump();
+        const std::string heartbeat_path = path_prefix + "/heartbeat";
 
         while (heartbeat_active_) {
             for (int i = 0; i < 30 && heartbeat_active_; ++i) {
@@ -337,9 +380,12 @@ void SignalingClient::StartHeartbeat(const std::string& token_id, const std::str
             }
             if (!heartbeat_active_) break;
 
-            auto res = PerformRequest("POST", "/heartbeat", payload);
-            if (res.status != 200) {
-                SError << "Heartbeat failed with HTTP status: " << res.status;
+            if (auto res = HttpPostWithLog(*cli, api_endpoint_, heartbeat_path, payload, "application/json", "POST heartbeat")) {
+                if (res->status != 200) {
+                    SError << "Heartbeat failed with HTTP status: " << res->status;
+                }
+            } else {
+                SError << "Heartbeat HTTP request failed.";
             }
         }
     });
@@ -347,26 +393,30 @@ void SignalingClient::StartHeartbeat(const std::string& token_id, const std::str
 
 void SignalingClient::JoinRoom(const std::string& token_id, const std::string& my_client_id,
                                RoleAssignedCallback on_role_assigned) {
+    std::string path_prefix;
+    auto cli = CreateHttpClient(api_endpoint_, path_prefix);
+
     nlohmann::json req_json;
     req_json["room_id"] = token_id;
     req_json["client_id"] = my_client_id;
+    const std::string path = path_prefix + "/join";
 
-    auto res = PerformRequest("POST", "/join", req_json.dump());
-    if (res.status == 200) {
-        try {
-            auto j = json::parse(res.body);
+    if (auto res = HttpPostWithLog(*cli, api_endpoint_, path, req_json.dump(), "application/json", "POST join")) {
+        if (res->status == 200) {
+            auto j = json::parse(res->body);
             bool is_caller = j.value("is_caller", false);
             std::string remote_peer = j.value("remote_peer_id", "");
+            SInfo << "JoinRoom ok is_caller=" << is_caller << " remote_peer=" << remote_peer;
 
             StartHeartbeat(token_id, my_client_id);
 
             if (on_role_assigned) on_role_assigned(is_caller, remote_peer);
             return;
-        } catch (const std::exception& e) {
-            SError << "JoinRoom JSON parse error: " << e.what();
+        } else {
+            SError << "JoinRoom failed with HTTP status: " << res->status;
         }
     } else {
-        SError << "JoinRoom failed with HTTP status: " << res.status;
+        SError << "JoinRoom HTTP request failed completely.";
     }
 
     if (on_role_assigned) on_role_assigned(false, "");
@@ -379,21 +429,29 @@ void SignalingClient::RegisterOnIceReceivedEvent(IceReceivedCallback callback) {
 void SignalingClient::HandleGracefulExit(const std::string& token_id, const std::string& my_client_id) {
     StopHeartbeat();
 
+    std::string path_prefix;
+    auto cli = CreateHttpClient(api_endpoint_, path_prefix);
+
     nlohmann::json req_json;
     req_json["room_id"] = token_id;
     req_json["client_id"] = my_client_id;
     const std::string payload = req_json.dump();
+    const std::string leave_path = path_prefix + "/leave";
 
-    auto res = PerformRequest("DELETE", "/leave", payload);
-    if (res.status == 200 || res.status == 204) {
-        SInfo << "Successfully confirmed deletion of client [" << my_client_id << "] via DELETE.";
+    bool deletion_confirmed = false;
+
+    auto res = HttpDeleteWithLog(*cli, api_endpoint_, leave_path, payload, "application/json", "DELETE leave");
+    if (res && (res->status == 200 || res->status == 204)) {
+        SInfo << "Successfully confirmed deletion of client [" << my_client_id << "] from database via DELETE.";
+        deletion_confirmed = true;
     } else {
-        auto post_res = PerformRequest("POST", "/leave", payload);
-        if (post_res.status == 200 || post_res.status == 204) {
-            SInfo << "Successfully confirmed deletion of client [" << my_client_id << "] via POST fallback.";
+        auto post_res = HttpPostWithLog(*cli, api_endpoint_, leave_path, payload, "application/json", "POST leave");
+        if (post_res && (post_res->status == 200 || post_res->status == 204)) {
+            SInfo << "Successfully confirmed deletion of client [" << my_client_id << "] from database via POST fallback.";
+            deletion_confirmed = true;
         } else {
-            SError << "Failed to confirm deletion of client [" << my_client_id
-                   << "]. Server status: " << post_res.status;
+            SError << "CRITICAL: Failed to confirm deletion of client [" << my_client_id
+                   << "] from database. Server status: " << (post_res ? post_res->status : -1);
         }
     }
 
@@ -402,7 +460,7 @@ void SignalingClient::HandleGracefulExit(const std::string& token_id, const std:
     j["message"] = "Goodbye! I have closed my connection.";
     SendTargetedMessage(token_id, my_client_id, "ALL", j.dump());
 
-    SInfo << "HandleGracefulExit";
+    SInfo << "HandleGracefulExit (deletion_confirmed=" << deletion_confirmed << ")";
 }
 
 void SignalingClient::StopListening() {
@@ -421,55 +479,64 @@ void SignalingClient::StopListening() {
 
 void SignalingClient::ListenForTargetedMessages(const std::string& token_id, const std::string& my_client_id) {
     StopListening();
-    SInfo << "Start Listening";
+    SInfo << "Start Listening room=" << token_id << " client=" << my_client_id;
     std::lock_guard<std::mutex> lock(polling_mutex_);
     polling_active_ = true;
     polling_thread_ = std::make_unique<std::thread>([token_id, my_client_id, this]() {
+        std::string path_prefix;
+        auto cli = CreateHttpClient(api_endpoint_, path_prefix);
+        cli->set_connection_timeout(5);
+        cli->set_read_timeout(5);
+
         while (polling_active_) {
-            std::string path = "/messages?room_id=" + token_id + "&client_id=" + my_client_id;
-            auto res = PerformRequest("GET", path);
-            if (res.status == 200 && !res.body.empty()) {
-                try {
-                    auto messages = json::parse(res.body);
-                    for (const auto& msg : messages) {
-                        std::string sender = msg.value("sender_id", "");
+            std::string path = path_prefix + "/messages?room_id=" + token_id + "&client_id=" + my_client_id;
+            if (auto res = HttpGetWithLog(*cli, api_endpoint_, path, "GET messages", true)) {
+                if (res->status == 200 && !res->body.empty()) {
+                    try {
+                        auto messages = json::parse(res->body);
+                        SInfo << "Received " << messages.size() << " signaling message(s)";
+                        for (const auto& msg : messages) {
+                            std::string sender = msg.value("sender_id", "");
 
-                        try {
-                            json payload_json;
-                            if (msg.contains("text") && msg["text"].is_object()) {
-                                payload_json = msg["text"];
-                            } else if (msg.contains("text") && msg["text"].is_string()) {
-                                std::string raw_text = msg["text"].get<std::string>();
-                                if (!raw_text.empty() && raw_text.front() == '{') {
-                                    payload_json = json::parse(raw_text);
-                                } else {
-                                    continue;
+                            try {
+                                json payload_json;
+                                if (msg.contains("text") && msg["text"].is_object()) {
+                                    payload_json = msg["text"];
+                                } else if (msg.contains("text") && msg["text"].is_string()) {
+                                    std::string raw_text = msg["text"].get<std::string>();
+                                    if (!raw_text.empty() && raw_text.front() == '{') {
+                                        payload_json = json::parse(raw_text);
+                                    } else {
+                                        continue;
+                                    }
                                 }
-                            }
 
-                            std::string msg_type = payload_json.value("type", "");
+                                std::string msg_type = payload_json.value("type", "");
+                                SInfo << "Dispatching signaling msg sender=" << sender << " type=" << msg_type;
 
-                            if ((msg_type == "offer" || msg_type == "answer") && sdp_received_callback_) {
-                                std::string sdp_content = payload_json.value("sdp", "");
-                                auto cb = sdp_received_callback_;
-                                EnqueueCallback([cb, sender, msg_type, sdp_content]() {
-                                    cb(sender, msg_type, sdp_content);
-                                });
-                            } else if (msg_type == "ice" && ice_received_callback_) {
-                                std::string mid = payload_json.value("mid", "");
-                                int mline_index = payload_json.value("mline_index", 0);
-                                std::string candidate_str = payload_json.value("candidate", "");
-                                auto cb = ice_received_callback_;
-                                EnqueueCallback([cb, sender, mid, mline_index, candidate_str]() {
-                                    cb(sender, mid, mline_index, candidate_str);
-                                });
+                                if ((msg_type == "offer" || msg_type == "answer") && sdp_received_callback_) {
+                                    std::string sdp_content = payload_json.value("sdp", "");
+                                    auto cb = sdp_received_callback_;
+                                    EnqueueCallback([cb, sender, msg_type, sdp_content]() {
+                                        cb(sender, msg_type, sdp_content);
+                                    });
+                                }
+                                else if (msg_type == "ice" && ice_received_callback_) {
+                                    std::string mid = payload_json.value("mid", "");
+                                    int mline_index = payload_json.value("mline_index", 0);
+                                    std::string candidate_str = payload_json.value("candidate", "");
+                                    auto cb = ice_received_callback_;
+                                    EnqueueCallback([cb, sender, mid, mline_index, candidate_str]() {
+                                        cb(sender, mid, mline_index, candidate_str);
+                                    });
+                                }
+                            } catch (const std::exception& e) {
+                                SError << "Failed to parse incoming message payload as JSON: " << e.what();
                             }
-                        } catch (const std::exception& e) {
-                            SError << "Failed to parse incoming message payload as JSON: " << e.what();
                         }
+                    } catch (const std::exception& e) {
+                        SError << "Failed to parse messages list JSON: " << e.what();
                     }
-                } catch (const std::exception& e) {
-                    SError << "Failed to parse messages list JSON: " << e.what();
                 }
             }
 
@@ -482,6 +549,9 @@ void SignalingClient::ListenForTargetedMessages(const std::string& token_id, con
 
 void SignalingClient::SendTargetedMessage(const std::string& token_id, const std::string& my_client_id,
                                           const std::string& target_client_id, const std::string& text_payload) {
+    std::string path_prefix;
+    auto cli = CreateHttpClient(api_endpoint_, path_prefix);
+
     json req_json;
     req_json["room_id"] = token_id;
     req_json["sender_id"] = my_client_id;
@@ -493,5 +563,6 @@ void SignalingClient::SendTargetedMessage(const std::string& token_id, const std
         req_json["text"] = text_payload;
     }
 
-    PerformRequest("POST", "/messages", req_json.dump());
+    const std::string path = path_prefix + "/messages";
+    HttpPostWithLog(*cli, api_endpoint_, path, req_json.dump(), "application/json", "POST messages");
 }
