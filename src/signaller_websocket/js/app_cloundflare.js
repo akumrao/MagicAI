@@ -17,24 +17,43 @@ let offerSent = false;
 let isShuttingDown = false;
 
 async function cfPost(path, body) {
-  const res = await fetch(`${CF_SIGNALING_URL}${path}`, {
+  const url = `${CF_SIGNALING_URL}${path}`;
+  console.log('[HTTP POST ->]', url, body);
+
+  const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
+
+  const text = await res.text();
+  let parsed = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+  }
+  console.log('[HTTP POST <-]', res.status, path, parsed);
+
   if (!res.ok) {
     throw new Error(`POST ${path} failed with HTTP ${res.status}`);
   }
-  const text = await res.text();
-  return text ? JSON.parse(text) : {};
+  return typeof parsed === 'object' && parsed !== null ? parsed : {};
 }
 
 async function cfDelete(path, body) {
-  const res = await fetch(`${CF_SIGNALING_URL}${path}`, {
+  const url = `${CF_SIGNALING_URL}${path}`;
+  console.log('[HTTP DELETE ->]', url, body);
+
+  const res = await fetch(url, {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
+
+  console.log('[HTTP DELETE <-]', res.status, path);
   if (!res.ok && res.status !== 204) {
     throw new Error(`DELETE ${path} failed with HTTP ${res.status}`);
   }
@@ -192,7 +211,6 @@ async function initiateViewerConnection() {
   const offer = await pc.createOffer({ offerToReceiveAudio: false, offerToReceiveVideo: false });
   console.log('[Viewer SDP Offer] Created:', offer.type, '\n' + offer.sdp);
   await pc.setLocalDescription(offer);
-  //console.log('[Viewer SDP Offer] Set as localDescription:', pc.localDescription);
 
   console.log('Signaling: Routing SDP Offer payload to Host via Cloudflare...');
   await sendSignalMessage('ALL', {
@@ -285,7 +303,6 @@ async function handleIncomingSignalingMessage(msg) {
     console.log('[Viewer SDP Answer] Received:', payload.type, '\n' + payload.sdp);
     try {
       await pc.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: payload.sdp }));
-     // console.log('[Viewer SDP Answer] Set as remoteDescription:', pc.remoteDescription);
       remoteDescriptionSet = true;
       await processRemoteIceQueue();
     } catch (err) {
@@ -354,9 +371,16 @@ function startSignalingLoops() {
     if (isShuttingDown) return;
     try {
       const query = `/messages?room_id=${encodeURIComponent(roomTopic)}&client_id=${encodeURIComponent(myClientId)}`;
-      const res = await fetch(`${CF_SIGNALING_URL}${query}`);
+      const url = `${CF_SIGNALING_URL}${query}`;
+      console.log('[HTTP GET ->]', url);
+
+      const res = await fetch(url);
+      console.log('[HTTP GET <-]', res.status, query);
       if (!res.ok) return;
+
       const messages = await res.json();
+      console.log('[HTTP GET data]', messages);
+
       if (Array.isArray(messages)) {
         for (const msg of messages) {
           await handleIncomingSignalingMessage(msg);
@@ -413,10 +437,13 @@ window.addEventListener('beforeunload', () => {
   isShuttingDown = true;
   stopSignalingLoops();
   if (roomTopic) {
-    navigator.sendBeacon?.(
+    const beaconPayload = { room_id: roomTopic, client_id: myClientId };
+    console.log('[HTTP BEACON POST ->]', `${CF_SIGNALING_URL}/leave`, beaconPayload);
+    const queued = navigator.sendBeacon?.(
       `${CF_SIGNALING_URL}/leave`,
-      JSON.stringify({ room_id: roomTopic, client_id: myClientId })
+      JSON.stringify(beaconPayload)
     );
+    console.log('[HTTP BEACON POST queued]', queued);
     cfDelete('/leave', { room_id: roomTopic, client_id: myClientId }).catch(() => {});
   }
 });

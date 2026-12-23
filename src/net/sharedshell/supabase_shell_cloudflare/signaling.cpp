@@ -69,10 +69,8 @@ httplib::Result ExecuteHttpWithVerboseLog(const char* method,
             SInfo << "[HTTP " << tag << "] <<< status=" << res->status
                   << " elapsed=" << elapsed_ms << "ms"
                   << " resp_bytes=" << res->body.size()
-                  << " headers=" << FormatHeaders(res->headers);
-            if (!res->body.empty()) {
-                SInfo << "[HTTP " << tag << "] <<< body: " << TruncateForLog(res->body);
-            }
+                  << " headers=" << FormatHeaders(res->headers) << ( !res->body.empty() ?  TruncateForLog(res->body):"");
+            
         }
     } else {
         SError << "[HTTP " << tag << "] <<< FAILED elapsed=" << elapsed_ms << "ms"
